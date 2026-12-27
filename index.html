@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tactical Outbreak</title>
+<style>body{margin:0;background:#111;color:#fff;font-family:sans-serif;text-align:center}button{position:fixed;left:20%;bottom:15%;width:60%;padding:20px;font-size:22px}h1{position:fixed;width:100%}</style></head>
+<body><h1>Tactical Outbreak</h1><button id="go">Enter VR</button>
+<script src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js"></script>
+<script>
+const T=THREE, scene=new T.Scene(); scene.background=new T.Color(0x34424a);
+const camera=new T.PerspectiveCamera(70,innerWidth/innerHeight,0.05,100);
+const renderer=new T.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight); renderer.xr.enabled=true; document.body.appendChild(renderer.domElement);
+scene.add(new T.HemisphereLight(0xffffff,0x444444,1));
+const player=new T.Group(); player.add(camera); scene.add(player);
+const walls=[];
+function box(w,h,d,color,x,y,z,parent=scene){
+  const m=new T.Mesh(new T.BoxGeometry(w,h,d),new T.MeshLambertMaterial({color}));
+  m.position.set(x,y,z); parent.add(m); return m;
+}
+box(30,0.2,44,0x555555,0,-0.1,-14);
+[[-7,-10],[7,-16],[-6,-24]].forEach(([x,z])=>{box(5,3,5,0x6b4a35,x,1.5,z);walls.push([x,z,2.8]);});
+const targets=[-2,0,2].map(x=>box(0.6,1.6,0.2,0xcc2222,x,0.8,-8));
+targets.forEach(t=>t.userData.hp=3);
+const loot=[[-3,-10,100],[4,-16,250],[0,-22,600]].map(([x,z,v])=>{
+  const m=box(0.25,0.25,0.25,0xffcc00,x,0.9,z); m.userData.value=v; return m;});
+const PAD=new T.Vector3(0,0,-30); box(3,0.05,3,0x22aa44,0,0.02,-30);
+
+let left, right, ammo=12, bag=0, time=1800, held=0, over=0, turned=false;
+let stash=0; try{stash=+localStorage.getItem('stash')||0}catch(e){}
+
+const canvas=document.createElement('canvas'); canvas.width=512; canvas.height=320;
+const ctx=canvas.getContext('2d'), tex=new T.CanvasTexture(canvas);
+const watch=new T.Mesh(new T.PlaneGeometry(0.16,0.1),new T.MeshBasicMaterial({map:tex}));
+watch.position.set(0,0.05,0.08); watch.rotation.x=-Math.PI/2;
+const tracer=new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(),new T.Vector3(0,0,-40)]),new T.LineBasicMaterial({color:0xffff00}));
+tracer.visible=false;
+
+for(let i=0;i<2;i++){
+  const c=renderer.xr.getController(i); player.add(c);
+  c.addEventListener('connected',e=>{
+    c.userData.source=e.data;
+    if(e.data.handedness==='right'){
+      right=c; box(0.04,0.05,0.2,0x111111,0,0,-0.06,c); box(0.035,0.1,0.045,0x222222,0,-0.06,0.01,c);
+      tracer.position.z=-0.16; c.add(tracer);
+    } else { left=c; box(0.07,0.04,0.1,0xc9a084,0,0,0,c); c.add(watch); }
+  });
+  c.addEventListener('selectstart',()=>{ if(c===right) shoot(); });
+  c.addEventListener('squeezestart',()=>{ if(c===left) grab(); });
+}
+function buzz(c,s,ms){ const h=c.userData.source?.gamepad?.hapticActuators?.[0]; if(h) h.pulse(s,ms); }
+function shoot(){
+  if(over) return;
+  if(ammo<=0){buzz(right,0.1,30);return;}
+  ammo--; buzz(right,0.8,70);
+  const q=right.getWorldQuaternion(new T.Quaternion());
+  const ray=new T.Raycaster(right.getWorldPosition(new T.Vector3()),new T.Vector3(0,0,-1).applyQuaternion(q));
+  const hit=ray.intersectObjects(scene.children.filter(o=>o.isMesh&&o.visible),false)[0];
+  if(hit&&targets.includes(hit.object)&&--hit.object.userData.hp<=0){
+    const t=hit.object; t.visible=false; setTimeout(()=>{t.visible=true;t.userData.hp=3},4000);
+  }
+  tracer.scale.z=hit?hit.distance/40:1; tracer.visible=true; setTimeout(()=>tracer.visible=false,60);
+}
+function grab(){
+  if(over) return;
+  const p=left.getWorldPosition(new T.Vector3());
+  const item=loot.find(l=>l.visible&&l.position.distanceTo(p)<0.5);
+  if(item){item.visible=false;bag+=item.userData.value;buzz(left,0.6,80);}
+}
+function reset(){
+  over=0; time=1800; bag=0; ammo=12; held=0;
+  loot.forEach(l=>l.visible=true); player.position.set(0,0,0); player.rotation.set(0,0,0);
+}
+function move(dt){
+  const l=left?.userData.source?.gamepad, r=right?.userData.source?.gamepad;
+  const head=camera.getWorldPosition(new T.Vector3());
+  if(r){
+    const x=r.axes[2]||0;
+    if(Math.abs(x)>0.7&&!turned){
+      const a=-Math.sign(x)*Math.PI/6, up=new T.Vector3(0,1,0);
+      player.position.sub(head).applyAxisAngle(up,a).add(head); player.rotation.y+=a; turned=true;
+    } else if(Math.abs(x)<0.3) turned=false;
+  }
+  if(!l) return;
+  const x=l.axes[2]||0, y=l.axes[3]||0;
+  if(Math.hypot(x,y)<0.15) return;
+  const f=camera.getWorldDirection(new T.Vector3()); f.y=0; f.normalize();
+  const step=f.clone().multiplyScalar(-y).add(new T.Vector3(-f.z,0,f.x).multiplyScalar(x)).multiplyScalar(2.5*dt);
+  const nx=head.x+step.x, nz=head.z+step.z;
+  if(Math.abs(nx)<14.5&&nz<7&&nz>-35&&!walls.some(([wx,wz,s])=>Math.abs(nx-wx)<s&&Math.abs(nz-wz)<s)) player.position.add(step);
+}
+const clock=new T.Clock(); let status='';
+renderer.setAnimationLoop(()=>{
+  const dt=Math.min(clock.getDelta(),0.05);
+  if(renderer.xr.isPresenting){
+    if(over){ over-=dt; if(over<=0) reset(); }
+    else{
+      move(dt); time-=dt; status='Loot, then extract';
+      const h=camera.getWorldPosition(new T.Vector3()); h.y=0;
+      if(h.distanceTo(PAD)<1.6){
+        held+=dt; status='Extracting '+Math.ceil(7-held);
+        if(held>=7){stash+=bag; try{localStorage.setItem('stash',stash)}catch(e){} status='EXTRACTED!'; over=6;}
+      } else held=0;
+      if(time<=0){time=0;bag=0;status='RAID FAILED';over=6;}
+      if(right&&new T.Vector3(0,0,-1).applyQuaternion(right.quaternion).y<-0.85) ammo=12;
+    }
+    ctx.fillStyle='#000'; ctx.fillRect(0,0,512,320); ctx.fillStyle='#6f6'; ctx.font='42px sans-serif';
+    const s=Math.ceil(time);
+    [`${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}   Ammo ${ammo}`,`Bag $${bag}`,`Stash $${stash}`,status]
+      .forEach((t,i)=>ctx.fillText(t,20,60+i*75));
+    tex.needsUpdate=true;
+  }
+  renderer.render(scene,camera);
+});
+const go=document.getElementById('go');
+go.onclick=async()=>{
+  try{
+    const s=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor']});
+    await renderer.xr.setSession(s);
+  }catch(e){go.textContent='Open this in the Quest browser';}
+};
+</script></body></html>
